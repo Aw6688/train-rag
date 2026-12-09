@@ -1,0 +1,10 @@
+fastapi==0.142.1
+uvicorn==0.54.0
+pydantic==2.13.5
+psycopg==3.3.6
+pgserver==0.1.4
+langchain-huggingface==1.2.2
+sentence-transformers==6.1.0
+jieba==0.42.1
+torch==2.14.1
+transformers==5.19.0
