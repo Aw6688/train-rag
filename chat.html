@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>train-rag 对话测试台</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui, "Microsoft YaHei", sans-serif; background: #111722; color: #e6e9ef;
+         height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 14px 18px; border-bottom: 1px solid #2a3040; display: flex; align-items: center; gap: 10px; }
+  header h1 { font-size: 16px; font-weight: 600; }
+  #meta { font-size: 12px; color: #8a93a6; margin-left: auto; }
+  button { background: #2a3040; color: #e6e9ef; border: 1px solid #3a4356; border-radius: 8px;
+           padding: 8px 14px; font-size: 13px; cursor: pointer; }
+  button:hover:not(:disabled) { background: #34405a; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  #msgs { flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 80%; padding: 10px 14px; border-radius: 10px; white-space: pre-wrap;
+         line-height: 1.65; font-size: 14px; word-break: break-word; }
+  .user { align-self: flex-end; background: #2b5cff; color: #fff; }
+  .bot  { align-self: flex-start; background: #1c2433; border: 1px solid #2a3040; }
+  footer { padding: 12px 18px; border-top: 1px solid #2a3040; display: flex; gap: 10px; }
+  #q { flex: 1; background: #1c2433; border: 1px solid #2a3040; color: #e6e9ef; border-radius: 8px;
+       padding: 10px 14px; font-size: 14px; outline: none; }
+  #q:focus { border-color: #2b5cff; }
+</style>
+</head>
+<body>
+<header>
+  <h1>train-rag 对话测试台</h1>
+  <span id="meta"></span>
+  <button id="clear">清空对话</button>
+</header>
+<div id="msgs"></div>
+<footer>
+  <input id="q" placeholder="问点法规相关的问题，回车发送" autocomplete="off">
+  <button id="send">发送</button>
+</footer>
+<script>
+const API = "/chat/stream";
+const KEY = "train_rag_history";
+let history = [];
+try { history = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch (e) { history = []; }
+
+const msgs = document.getElementById("msgs");
+const q = document.getElementById("q");
+const sendBtn = document.getElementById("send");
+const meta = document.getElementById("meta");
+let busy = false;
+
+function bubble(role) {
+  const div = document.createElement("div");
+  div.className = "msg " + role;
+  msgs.appendChild(div);
+  msgs.scrollTop = msgs.scrollHeight;
+  return div;
+}
+function renderMeta() {
+  meta.textContent = history.length ? ("历史 " + (history.length / 2) + " 轮（已存 localStorage）") : "新对话";
+}
+history.forEach(m => bubble(m.role).textContent = m.content);
+renderMeta();
+
+async function send() {
+  const text = q.value.trim();
+  if (!text || busy) return;
+  busy = true; sendBtn.disabled = true; q.value = "";
+  bubble("user").textContent = text;
+  const bot = bubble("bot");
+  bot.textContent = "……";
+  try {
+    const resp = await fetch(API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: text, history: history })
+    });
+    if (!resp.ok) {
+      bot.textContent = "HTTP " + resp.status + "：请求没跑通。去服务端窗口看日志，把报错贴给小W。";
+      return;
+    }
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder("utf-8");
+    let full = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      full += dec.decode(value, { stream: true });
+      bot.textContent = full;
+      msgs.scrollTop = msgs.scrollHeight;
+    }
+    full += dec.decode();
+    bot.textContent = full || "（空响应）";
+    history.push({ role: "user", content: text });
+    history.push({ role: "assistant", content: full });
+    localStorage.setItem(KEY, JSON.stringify(history));
+    renderMeta();
+  } catch (err) {
+    bot.textContent = "请求失败：" + err.message + "（服务没起？）";
+  } finally {
+    busy = false; sendBtn.disabled = false; q.focus();
+  }
+}
+sendBtn.addEventListener("click", send);
+q.addEventListener("keydown", e => { if (e.key === "Enter") send(); });
+document.getElementById("clear").addEventListener("click", () => {
+  history = []; localStorage.removeItem(KEY);
+  msgs.innerHTML = ""; renderMeta();
+});
+</script>
+</body>
+</html>
