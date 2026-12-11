@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request, Depends
 from pydantic import BaseModel, Field
 from typing import Literal
 import uvicorn
-from openai import AsyncOpenAI
+from langfuse.openai import AsyncOpenAI
 from fastapi.responses import StreamingResponse, HTMLResponse
 import json
 from dotenv import load_dotenv
@@ -72,7 +72,7 @@ async def get_question(params: AskRequest, request: Request):
         question = params.question
     return question
 
-def search_by_embedding(request, question, limit=7):
+def search_by_embedding(request, question, limit=10):
     question_embedding = request.app.state.embedding.embed_query(question)
     with psycopg.connect(request.app.state.uri) as conn:
         with conn.cursor() as cur:
@@ -84,7 +84,7 @@ def search_by_embedding(request, question, limit=7):
             """, (str(question_embedding), limit))
             return cur.fetchall()
 
-def search_by_vector(request, question, limit=7):
+def search_by_vector(request, question, limit=10):
     q_cuts = jieba.lcut(question)
     cuts = "|".join([w for w in q_cuts if len(w) > 1 and w not in STOP_WORDS])
     with psycopg.connect(request.app.state.uri) as conn:
@@ -104,7 +104,7 @@ def handle_rrf(arr, result):
         result[chunk_key] = rrf_score + 1/(K + i)
     return result
 
-def rrf_data(list1, list2, limit =5):
+def rrf_data(list1, list2, limit =10):
     rrf_res = handle_rrf(list1, {})
     scores = handle_rrf(list2, rrf_res)
     rows = {}
@@ -114,7 +114,7 @@ def rrf_data(list1, list2, limit =5):
     rows = sorted(rows.items(), key=lambda v:v[1][0], reverse=True)
     return [(row[0], row[1], row[2]) for _,row in rows[:limit]]
 
-def reranker(question, rows, reranker_model, limit = 3):
+def reranker(question, rows, reranker_model, limit = 5):
     ranker_arr = [[question, content] for _,_,content in rows]
     scores = reranker_model.predict(ranker_arr)
     temp = [(s, row[1], row[2]) for s, row in zip(scores, rows)]
@@ -153,6 +153,7 @@ async def ask(params: AskRequest, request: Request, rewrite_question = Depends(g
     for i, (_, chunk_key, content) in enumerate(reranker_list, 1):
         messages = messages + f"资料{i}:{content} 来源:{chunk_key}\n"
     messages = messages + f"问题:{rewrite_question}"
+    print(messages)
     result = await request.app.state.llm_client.chat.completions.create(messages=[{"role":"system", "content":SYSTEM_PROMPT}, *[con.model_dump() for con in params.history], {"role":"user", "content":messages}], 
             model=request.app.state.llm_model, temperature=0)
     return AskResponse(answer=result.choices[0].message.content)

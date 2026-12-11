@@ -1,19 +1,19 @@
 import pgserver
 import psycopg
-from pathlib import Path
 import re
+import jieba
+from pathlib import Path
 from langchain_huggingface import HuggingFaceEmbeddings
 
 HERE = Path(__file__).resolve().parent
-TXT1 = HERE/"docs"/"2021_校外培训机构从业人员管理办法.txt"
-TXT2 = HERE/"docs"/"2025_全国校外教育培训监管与服务综合平台应用管理办法.txt"
+DOCS = HERE / "docs"
 BGE_MODEL_PATH = HERE.parent / "w2-rag" / "models" / "bge-small-zh-v1.5"
 EMBEDDING = HuggingFaceEmbeddings(model_name=str(BGE_MODEL_PATH))
 PGDATA = HERE.parent / "w4-pgvector" / "pgdata"
 PG = pgserver.get_server(str(PGDATA))
 URI = PG.get_uri()
 
-def chunk_text_by_item(content, size = 450):
+def chunk_text_by_item(content, size=450):
     items = re.split(r'(第[一二三四五六七八九十百]+条\s+)', content)
     chapter = items[0]
     item = ""
@@ -36,7 +36,7 @@ def chunk_text_by_item(content, size = 450):
         chunk.append(chapter+text)
     return chunk
 
-def get_txt_content(path, max_size = 500):
+def get_txt_content(path, max_size=500):
     with open(path, "r", encoding="utf-8") as t:
         txt = t.read()
         parts = re.split(r'(第[一二三四五六七八九十百]+章[^\n]*)', txt)
@@ -55,10 +55,10 @@ def get_txt_content(path, max_size = 500):
                 chunk.append(c)
     return chunk
 
-def handle_db(txt):
-    chunk = get_txt_content(txt)
-    source = txt.name
-    name = txt.stem
+def handle_db(txt_path):
+    chunk = get_txt_content(txt_path)
+    source = txt_path.name
+    name = txt_path.stem
     embeddings = EMBEDDING.embed_documents(chunk)
     with psycopg.connect(URI) as conn:
         with conn.cursor() as cur:
@@ -68,31 +68,34 @@ def handle_db(txt):
                     source TEXT NOT NULL,
                     chunk_key TEXT NOT NULL UNIQUE,
                     content TEXT NOT NULL,
-                    embedding VECTOR(512) NOT NULL
+                    embedding VECTOR(512) NOT NULL,
+                    tsv TSVECTOR
                 )
             """)
-            for i, (c,emb) in enumerate(zip(chunk, embeddings), 1):
+            for i, (c, emb) in enumerate(zip(chunk, embeddings), 1):
                 chunk_key = f"{name}::{i:04d}"
+                tsv_text = " ".join(jieba.lcut(c))
                 cur.execute("""
-                    INSERT INTO train (source, chunk_key,content,embedding)
-                    VALUES (%s,%s,%s,%s)
+                    INSERT INTO train (source, chunk_key, content, embedding, tsv)
+                    VALUES (%s,%s,%s,%s,to_tsvector('simple',%s))
                     ON CONFLICT (chunk_key) DO UPDATE SET
                         source = EXCLUDED.source,
                         content = EXCLUDED.content,
-                        embedding = EXCLUDED.embedding
-                """,(source, chunk_key, c, str(emb)))
-            search = cur.execute("""
-                SELECT source,chunk_key,content FROM train
-                WHERE chunk_key LIKE %s
-                ORDER BY chunk_key
-            """, (f"%{name}%",))
-            return search.fetchall()
-
+                        embedding = EXCLUDED.embedding,
+                        tsv = EXCLUDED.tsv
+                """,(source, chunk_key, c, str(emb), tsv_text))
+    return len(chunk)
 
 if __name__ == "__main__":
-    list2021 = handle_db(TXT1)
-    print(len(list2021))
-    list2025 = handle_db(TXT2)
-    print(len(list2025))
-    for _,ch,con in list2021+list2025:
-        print(f"{ch}\n{con}")
+    total = 0
+    for p in sorted(DOCS.glob("*.txt")):
+        n = handle_db(p)
+        warn = "" if n > 0 else "  ←←← 0 块！正则未命中，人工检查该文件"
+        print(f"{p.name}: {n} 块{warn}")
+        total += n
+    print(f"合计处理 {total} 块")
+    with psycopg.connect(URI) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT count(*), count(tsv) FROM train")
+            rows, tsv_ok = cur.fetchone()
+            print(f"库内总行数: {rows} / tsv 非空: {tsv_ok}")
