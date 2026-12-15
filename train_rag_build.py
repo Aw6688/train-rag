@@ -4,14 +4,18 @@ import re
 import jieba
 from pathlib import Path
 from langchain_huggingface import HuggingFaceEmbeddings
+import os
 
 HERE = Path(__file__).resolve().parent
 DOCS = HERE / "docs"
-BGE_MODEL_PATH = HERE.parent / "w2-rag" / "models" / "bge-small-zh-v1.5"
+BGE_MODEL_PATH = os.getenv("BGE_MODEL_PATH", str(HERE.parent / "w2-rag" / "models" / "bge-small-zh-v1.5"))
 EMBEDDING = HuggingFaceEmbeddings(model_name=str(BGE_MODEL_PATH))
 PGDATA = HERE.parent / "w4-pgvector" / "pgdata"
-PG = pgserver.get_server(str(PGDATA))
-URI = PG.get_uri()
+DATABASE_URL = os.getenv("DATABASE_URL")
+if DATABASE_URL:
+    URL = DATABASE_URL
+else:
+    URL = pgserver.get_server(str(PGDATA)).get_uri()
 
 def chunk_text_by_item(content, size=450):
     items = re.split(r'(第[一二三四五六七八九十百]+条\s+)', content)
@@ -60,8 +64,9 @@ def handle_db(txt_path):
     source = txt_path.name
     name = txt_path.stem
     embeddings = EMBEDDING.embed_documents(chunk)
-    with psycopg.connect(URI) as conn:
+    with psycopg.connect(URL) as conn:
         with conn.cursor() as cur:
+            cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS train(
                     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -94,7 +99,7 @@ if __name__ == "__main__":
         print(f"{p.name}: {n} 块{warn}")
         total += n
     print(f"合计处理 {total} 块")
-    with psycopg.connect(URI) as conn:
+    with psycopg.connect(URL) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT count(*), count(tsv) FROM train")
             rows, tsv_ok = cur.fetchone()

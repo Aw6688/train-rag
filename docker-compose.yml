@@ -1,0 +1,25 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: trainrag123
+    volumes:
+      - train_pgdata:/var/lib/postgresql/data
+  web:
+    build: .
+    ports:
+      - "8030:8030"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://postgres:trainrag123@db:5432/postgres
+      BGE_MODEL_PATH: /models/bge
+      RERANKER_PATH: /models/reranker
+    volumes:
+      - D:/workSpace/Claw/ai-roadmap/w2-rag/models/bge-small-zh-v1.5:/models/bge:ro
+      - D:/workSpace/Claw/ai-roadmap/w4-pgvector/models/bge-reranker-v2-m3:/models/reranker:ro
+    depends_on:
+      - db
+
+volumes:
+  train_pgdata:

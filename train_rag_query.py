@@ -20,9 +20,9 @@ load_dotenv()
 with open("providers_config.json", "r", encoding="UTF-8") as f:
     PROVIDERS = json.load(f)
 HERE = Path(__file__).resolve().parent
-BGE_MODEL_PATH = HERE.parent / "w2-rag" / "models" / "bge-small-zh-v1.5"
+BGE_MODEL_PATH = os.getenv("BGE_MODEL_PATH", str(HERE.parent / "w2-rag" / "models" / "bge-small-zh-v1.5"))
 PGDATA = HERE.parent / "w4-pgvector" / "pgdata"
-RERANKER_PATH = HERE.parent / "w4-pgvector" / "models" / "bge-reranker-v2-m3"
+RERANKER_PATH = os.getenv("RERANKER_PATH", str(HERE.parent / "w4-pgvector" / "models" / "bge-reranker-v2-m3"))
 K = 60
 STOP_WORDS = [
     "的","什么","了","和","哪些","怎么","指"
@@ -51,7 +51,11 @@ async def lifespan(app: FastAPI):
     app.state.llm_client = AsyncOpenAI(api_key=api_key, base_url=PROVIDERS[provider]["base_url"])
     app.state.llm_model = PROVIDERS[provider]["model"]
     app.state.embedding = HuggingFaceEmbeddings(model_name=str(BGE_MODEL_PATH))
-    app.state.uri = pgserver.get_server(str(PGDATA)).get_uri()
+    database_url = os.getenv("DATABASE_URL")
+    if database_url:
+        app.state.url = database_url
+    else:
+        app.state.url = pgserver.get_server(str(PGDATA)).get_uri()
     app.state.reranker_model = CrossEncoder(str(RERANKER_PATH))
     print("服务已启动！")
     yield
@@ -74,7 +78,7 @@ async def get_question(params: AskRequest, request: Request):
 
 def search_by_embedding(request, question, limit=10):
     question_embedding = request.app.state.embedding.embed_query(question)
-    with psycopg.connect(request.app.state.uri) as conn:
+    with psycopg.connect(request.app.state.url) as conn:
         with conn.cursor() as cur:
             cur.execute("""
                 SELECT chunk_key, content, embedding <=> %s AS distance
@@ -87,7 +91,7 @@ def search_by_embedding(request, question, limit=10):
 def search_by_vector(request, question, limit=10):
     q_cuts = jieba.lcut(question)
     cuts = "|".join([w for w in q_cuts if len(w) > 1 and w not in STOP_WORDS])
-    with psycopg.connect(request.app.state.uri) as conn:
+    with psycopg.connect(request.app.state.url) as conn:
         with conn.cursor() as cur:
             cur.execute("""
                 SELECT chunk_key, content, ts_rank(tsv, to_tsquery('simple',%s)) AS score
